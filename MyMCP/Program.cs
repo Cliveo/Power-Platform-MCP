@@ -15,6 +15,8 @@ builder.Logging.AddConsole(consoleLogOptions =>
 
 builder.Services.AddHttpClient();
 
+builder.Services.AddMemoryCache();
+
 builder.Services
 	.AddMcpServer()
 	.WithStdioServerTransport()
@@ -91,13 +93,14 @@ public static class DataverseTools
 		}
 	}
 
-	[McpServerTool, Description("Get list of available entities (tables) in Dataverse. Returns EntityDefinitions metadata.")]
+	[McpServerTool, Description("Get list of available entities (tables) in Dataverse. Returns EntityDefinitions metadata. Use lightweight=true for just table names (LogicalName, DisplayName) with caching.")]
 	public static async Task<string> GetEntityList(
 		DataverseClient client,
 		[Description("Dataverse org URL, e.g. https://contoso.crm.dynamics.com")] string orgUrl,
+		[Description("If true, returns lightweight list of table names only (LogicalName, DisplayName); default to true so not getting metadata.")] bool lightweight = true,
 		CancellationToken cancellationToken = default)
 	{
-		var doc = await client.GetEntityListAsync(orgUrl, cancellationToken);
+		var doc = await client.GetEntityListAsync(orgUrl, lightweight, cancellationToken);
 		return doc.RootElement.GetRawText();
 	}
 
@@ -112,6 +115,41 @@ public static class DataverseTools
 	{
 		var doc = await client.GetEntityMetadataAsync(orgUrl, entityLogicalName, includeAttributes, includeRelationships, cancellationToken);
 		return doc.RootElement.GetRawText();
+	}
+
+	[McpServerTool, Description("Set system job cleanup retention OrgDBOrgSettings on the organization (EnableSystemJobCleanup, Succeeded/Failed/CanceledSystemJobPersistenceInDays). Pass null to leave a value unchanged.")]
+	public static async Task<string> SetSystemJobRetentionSettings(
+		DataverseClient client,
+		[Description("Dataverse org URL, e.g. https://contoso.crm.dynamics.com")] string orgUrl,
+		[Description("Enable or disable automatic cleanup of completed system jobs (OrgDBOrgSettings: EnableSystemJobCleanup)")] bool? enableSystemJobCleanup = null,
+		[Description("Days to retain succeeded system jobs (OrgDBOrgSettings: SucceededSystemJobPersistenceInDays). Default is 30 when unset.")] int? succeededDays = null,
+		[Description("Days to retain failed system jobs (OrgDBOrgSettings: FailedSystemJobPersistenceInDays). Default is 60 when unset.")] int? failedDays = null,
+	[Description("Days to retain canceled system jobs (OrgDBOrgSettings: CanceledSystemJobPersistenceInDays). Default is 60 when unset.")] int? cancelledDays = null,
+		CancellationToken cancellationToken = default)
+	{
+		try
+		{
+			var (orgId, currentXml) = await client.GetOrganizationOrgDbSettingsAsync(orgUrl, cancellationToken);
+			var updatedXml = DataverseClient.UpsertOrgDbOrgSettingsXml(currentXml, enableSystemJobCleanup, succeededDays, failedDays, cancelledDays);
+			await client.PatchOrganizationOrgDbSettingsAsync(orgUrl, orgId, updatedXml, cancellationToken);
+			var result = new
+			{
+				organizationId = orgId,
+				updated = true,
+				keys = new
+				{
+					enableSystemJobCleanup,
+					succeededDays,
+					failedDays,
+					cancelledDays
+				}
+			};
+			return JsonSerializer.Serialize(result);
+		}
+		catch (Exception ex)
+		{
+			return JsonSerializer.Serialize(new { error = ex.Message });
+		}
 	}
 }
 
